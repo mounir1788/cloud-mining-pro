@@ -1,0 +1,77 @@
+import nodemailer, { type Transporter } from "nodemailer";
+import type { DbOrTx } from "@/lib/db";
+
+type Locale = "en" | "ar" | "fr";
+type Mail = { to: string; subject: string; text: string };
+
+const DEMO_FOOTER: Record<Locale, string> = {
+  en: "Cloud Mining Pro is a DEMO platform. All balances, deposits, mining rewards and transactions are simulated. No real cryptocurrency is generated or transferred.",
+  ar: "Cloud Mining Pro منصة تجريبية. جميع الأرصدة والإيداعات ومكافآت التعدين والمعاملات محاكاة. لا يتم توليد أو تحويل أي عملات مشفرة حقيقية.",
+  fr: "Cloud Mining Pro est une plateforme de DÉMONSTRATION. Tous les soldes, dépôts, récompenses de minage et transactions sont simulés. Aucune cryptomonnaie réelle n'est générée ni transférée.",
+};
+
+const TEMPLATES = {
+  verify: {
+    en: { subject: "Verify your e-mail — Cloud Mining Pro (Demo)", body: "Hello {name},\n\nPlease confirm your e-mail address by opening this link (valid for 24 hours):\n{link}\n\nIf you did not create an account, ignore this message." },
+    ar: { subject: "تأكيد بريدك الإلكتروني — Cloud Mining Pro (تجريبي)", body: "مرحبًا {name}،\n\nيرجى تأكيد بريدك الإلكتروني بفتح الرابط التالي (صالح لمدة 24 ساعة):\n{link}\n\nإذا لم تقم بإنشاء حساب، تجاهل هذه الرسالة." },
+    fr: { subject: "Vérifiez votre e-mail — Cloud Mining Pro (Démo)", body: "Bonjour {name},\n\nVeuillez confirmer votre adresse e-mail en ouvrant ce lien (valable 24 heures) :\n{link}\n\nSi vous n'avez pas créé de compte, ignorez ce message." },
+  },
+  reset: {
+    en: { subject: "Reset your password — Cloud Mining Pro (Demo)", body: "Hello,\n\nA password reset was requested for your account. Open this link within 1 hour to choose a new password:\n{link}\n\nIf you did not request this, you can ignore this e-mail; your password stays unchanged." },
+    ar: { subject: "إعادة تعيين كلمة المرور — Cloud Mining Pro (تجريبي)", body: "مرحبًا،\n\nتم طلب إعادة تعيين كلمة المرور لحسابك. افتح هذا الرابط خلال ساعة واحدة لاختيار كلمة مرور جديدة:\n{link}\n\nإذا لم تطلب ذلك، يمكنك تجاهل هذه الرسالة؛ ستبقى كلمة مرورك كما هي." },
+    fr: { subject: "Réinitialisez votre mot de passe — Cloud Mining Pro (Démo)", body: "Bonjour,\n\nUne réinitialisation du mot de passe a été demandée pour votre compte. Ouvrez ce lien dans l'heure pour choisir un nouveau mot de passe :\n{link}\n\nSi vous n'êtes pas à l'origine de cette demande, ignorez cet e-mail ; votre mot de passe reste inchangé." },
+  },
+} as const;
+
+export type EmailTemplate = keyof typeof TEMPLATES;
+
+export function renderEmail(template: EmailTemplate, locale: string, vars: Record<string, string>): { subject: string; text: string } {
+  const loc: Locale = locale === "ar" || locale === "fr" ? locale : "en";
+  const t = TEMPLATES[template][loc];
+  const body = t.body.replace(/\{(\w+)\}/g, (_, k: string) => vars[k] ?? "");
+  return { subject: t.subject, text: `${body}\n\n—\n${DEMO_FOOTER[loc]}` };
+}
+
+let transport: Transporter | null = null;
+function getTransport() {
+  if (!process.env.SMTP_HOST || !process.env.SMTP_FROM) return null;
+  transport ??= nodemailer.createTransport({
+    host: process.env.SMTP_HOST,
+    port: Number(process.env.SMTP_PORT ?? 587),
+    secure: process.env.SMTP_SECURE === "true",
+    auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD ?? "" } : undefined,
+  });
+  return transport;
+}
+
+/**
+ * Every e-mail is recorded in `email_outbox`. With SMTP configured it is sent;
+ * without SMTP it is marked LOGGED and printed to the server console so a
+ * developer/admin can still open verification links (admin → E-mail outbox).
+ */
+export async function sendEmail(db: DbOrTx, mail: Mail) {
+  const row = await db.emailOutbox.create({ data: { to: mail.to, subject: mail.subject, text: mail.text } });
+  const t = getTransport();
+  if (!t) {
+    await db.emailOutbox.update({ where: { id: row.id }, data: { status: "LOGGED" } });
+    if (process.env.NODE_ENV !== "test") {
+      console.info(`[email:LOGGED] to=${mail.to} subject="${mail.subject}"\n${mail.text}\n`);
+    }
+    return { id: row.id, status: "LOGGED" as const };
+  }
+  try {
+    await t.sendMail({ from: process.env.SMTP_FROM, to: mail.to, subject: mail.subject, text: mail.text });
+    await db.emailOutbox.update({ where: { id: row.id }, data: { status: "SENT", sentAt: new Date() } });
+    return { id: row.id, status: "SENT" as const };
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    await db.emailOutbox.update({ where: { id: row.id }, data: { status: "FAILED", error: error.slice(0, 500) } });
+    console.error(`[email:FAILED] to=${mail.to}: ${error}`);
+    return { id: row.id, status: "FAILED" as const };
+  }
+}
+
+export function appUrl(path: string): string {
+  const base = (process.env.APP_URL ?? "http://localhost:3000").replace(/\/$/, "");
+  return `${base}${path}`;
+}

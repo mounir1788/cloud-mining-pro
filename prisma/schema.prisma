@@ -1,0 +1,580 @@
+// Cloud Mining Pro — database schema
+// DEMO PLATFORM: every monetary value stored here is SIMULATED and has no real value.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────────── Enums ─────────────────────────────
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum TokenType {
+  EMAIL_VERIFY
+  PASSWORD_RESET
+}
+
+enum LedgerEntryType {
+  DEMO_CREDIT
+  DEPOSIT
+  WITHDRAWAL_HOLD
+  WITHDRAWAL_REFUND
+  WITHDRAWAL_COMPLETE
+  PLAN_PURCHASE
+  REWARD
+  ADMIN_ADJUSTMENT
+}
+
+enum DemoPaymentMethod {
+  DEMO_CARD
+  DEMO_BANK_TRANSFER
+  DEMO_VOUCHER
+}
+
+enum DemoWithdrawalMethod {
+  DEMO_BANK_ACCOUNT
+  DEMO_INTERNAL_WALLET
+}
+
+enum DepositStatus {
+  PENDING
+  CONFIRMED
+  REJECTED
+}
+
+enum WithdrawalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  COMPLETED
+}
+
+enum UserPlanStatus {
+  ACTIVE
+  PAUSED
+  COMPLETED
+  CANCELLED
+}
+
+enum TicketStatus {
+  OPEN
+  ANSWERED
+  CLOSED
+}
+
+enum LogLevel {
+  INFO
+  WARN
+  ERROR
+}
+
+enum SimulationRunStatus {
+  RUNNING
+  SUCCESS
+  FAILED
+  SKIPPED
+}
+
+enum EmailStatus {
+  QUEUED
+  SENT
+  FAILED
+  LOGGED
+}
+
+enum AnnouncementLevel {
+  INFO
+  SUCCESS
+  WARNING
+}
+
+// ───────────────────────────── Identity ─────────────────────────────
+
+model Role {
+  id          Int      @id @default(autoincrement())
+  name        String   @unique
+  description String?
+  createdAt   DateTime @default(now())
+  users       User[]
+
+  @@map("roles")
+}
+
+model User {
+  id                     String     @id @default(cuid())
+  email                  String     @unique
+  passwordHash           String
+  roleId                 Int
+  status                 UserStatus @default(ACTIVE)
+  suspendedReason        String?
+  emailVerifiedAt        DateTime?
+  twoFactorEnabled       Boolean    @default(false)
+  twoFactorSecret        String? // AES-256-GCM encrypted
+  twoFactorPendingSecret String? // AES-256-GCM encrypted, during setup
+  twoFactorBackupCodes   String[]   @default([]) // SHA-256 hashes
+  twoFactorLastStep      Int? // last accepted TOTP time-step (replay protection)
+  failedLoginCount       Int        @default(0)
+  lockedUntil            DateTime?
+  lastLoginAt            DateTime?
+  createdAt              DateTime   @default(now())
+  updatedAt              DateTime   @updatedAt
+
+  role               Role                 @relation(fields: [roleId], references: [id])
+  profile            UserProfile?
+  wallet             VirtualWallet?
+  sessions           Session[]
+  tokens             VerificationToken[]
+  plans              UserMiningPlan[]
+  ledgerEntries      LedgerEntry[]
+  deposits           DemoDeposit[]        @relation("DepositUser")
+  withdrawals        DemoWithdrawal[]     @relation("WithdrawalUser")
+  rewards            SimulatedReward[]
+  snapshots          BalanceSnapshot[]
+  notifications      Notification[]
+  tickets            SupportTicket[]
+  supportMessages    SupportMessage[]
+  reviewedDeposits   DemoDeposit[]        @relation("DepositReviewer")
+  reviewedWithdrawals DemoWithdrawal[]    @relation("WithdrawalReviewer")
+
+  @@index([createdAt])
+  @@map("users")
+}
+
+model UserProfile {
+  userId    String   @id
+  fullName  String
+  country   String?
+  phone     String?
+  locale    String   @default("en")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_profiles")
+}
+
+model Session {
+  id               String    @id // SHA-256 of the opaque cookie token
+  userId           String
+  twoFactorPending Boolean   @default(false)
+  ip               String?
+  userAgent        String?
+  createdAt        DateTime  @default(now())
+  lastSeenAt       DateTime  @default(now())
+  expiresAt        DateTime
+  revokedAt        DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model VerificationToken {
+  id        String    @id @default(cuid())
+  userId    String
+  type      TokenType
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+  @@map("verification_tokens")
+}
+
+// ───────────────────────────── Mining simulation ─────────────────────────────
+
+model MiningPlan {
+  id               String   @id @default(cuid())
+  slug             String   @unique
+  name             String
+  descriptionEn    String   @default("")
+  descriptionAr    String   @default("")
+  descriptionFr    String   @default("")
+  hashrateTh       Decimal  @db.Decimal(18, 4)
+  durationDays     Int
+  priceUsdt        Decimal  @db.Decimal(20, 8)
+  dailyRewardPerTh Decimal  @db.Decimal(20, 8)
+  isActive         Boolean  @default(true)
+  isFeatured       Boolean  @default(false)
+  sortOrder        Int      @default(0)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  contracts UserMiningPlan[]
+
+  @@map("mining_plans")
+}
+
+model UserMiningPlan {
+  id               String         @id @default(cuid())
+  userId           String
+  planId           String
+  planName         String
+  hashrateTh       Decimal        @db.Decimal(18, 4)
+  durationDays     Int
+  priceUsdt        Decimal        @db.Decimal(20, 8)
+  dailyRewardPerTh Decimal        @db.Decimal(20, 8)
+  status           UserPlanStatus @default(ACTIVE)
+  activatedAt      DateTime       @default(now())
+  nextRewardDate   DateTime       @db.Date
+  daysCredited     Int            @default(0)
+  totalRewarded    Decimal        @default(0) @db.Decimal(20, 8)
+  pausedAt         DateTime?
+  completedAt      DateTime?
+  idempotencyKey   String
+  ledgerEntryId    String?        @unique
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  user    User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan    MiningPlan        @relation(fields: [planId], references: [id])
+  rewards SimulatedReward[]
+
+  @@unique([userId, idempotencyKey])
+  @@index([status, nextRewardDate])
+  @@index([userId, status])
+  @@map("user_mining_plans")
+}
+
+model SimulatedReward {
+  id               String   @id @default(cuid())
+  userMiningPlanId String
+  userId           String
+  rewardDate       DateTime @db.Date
+  amount           Decimal  @db.Decimal(20, 8)
+  hashrateTh       Decimal  @db.Decimal(18, 4)
+  ratePerTh        Decimal  @db.Decimal(20, 8)
+  multiplier       Decimal  @db.Decimal(10, 4)
+  ledgerEntryId    String   @unique
+  runId            String?
+  createdAt        DateTime @default(now())
+
+  contract UserMiningPlan @relation(fields: [userMiningPlanId], references: [id], onDelete: Cascade)
+  user     User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userMiningPlanId, rewardDate])
+  @@index([userId, rewardDate])
+  @@map("simulated_rewards")
+}
+
+model SimulationRun {
+  id             String              @id @default(cuid())
+  trigger        String // SCHEDULER | ADMIN | CRON_API | TEST
+  status         SimulationRunStatus @default(RUNNING)
+  targetDate     DateTime            @db.Date
+  contractsSeen  Int                 @default(0)
+  rewardsCreated Int                 @default(0)
+  rewardsSkipped Int                 @default(0)
+  totalAmount    Decimal             @default(0) @db.Decimal(20, 8)
+  error          String?
+  triggeredById  String?
+  startedAt      DateTime            @default(now())
+  finishedAt     DateTime?
+
+  @@index([startedAt])
+  @@map("simulation_runs")
+}
+
+// ───────────────────────────── Demo wallet & ledger ─────────────────────────────
+
+model VirtualWallet {
+  id                String   @id @default(cuid())
+  userId            String   @unique
+  currency          String   @default("USDT")
+  availableBalance  Decimal  @default(0) @db.Decimal(20, 8)
+  lockedBalance     Decimal  @default(0) @db.Decimal(20, 8)
+  totalDeposited    Decimal  @default(0) @db.Decimal(20, 8)
+  totalWithdrawn    Decimal  @default(0) @db.Decimal(20, 8)
+  totalRewards      Decimal  @default(0) @db.Decimal(20, 8)
+  totalSpentOnPlans Decimal  @default(0) @db.Decimal(20, 8)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  user    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  entries LedgerEntry[]
+
+  @@map("virtual_wallets")
+}
+
+model LedgerEntry {
+  id             String          @id @default(cuid())
+  seq            BigInt          @unique @default(autoincrement()) // strict per-wallet ordering
+  txId           String          @unique
+  walletId       String
+  userId         String
+  type           LedgerEntryType
+  amount         Decimal         @db.Decimal(20, 8) // signed delta of available balance
+  lockedDelta    Decimal         @default(0) @db.Decimal(20, 8) // signed delta of locked balance
+  balanceBefore  Decimal         @db.Decimal(20, 8)
+  balanceAfter   Decimal         @db.Decimal(20, 8)
+  lockedAfter    Decimal         @db.Decimal(20, 8)
+  referenceType  String?
+  referenceId    String?
+  description    String?
+  idempotencyKey String          @unique
+  createdById    String?
+  createdAt      DateTime        @default(now())
+
+  wallet VirtualWallet @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  user   User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([walletId, seq])
+  @@index([type, createdAt])
+  @@map("ledger_entries")
+}
+
+model DemoDeposit {
+  id             String            @id @default(cuid())
+  txId           String            @unique
+  userId         String
+  amount         Decimal           @db.Decimal(20, 8)
+  method         DemoPaymentMethod
+  status         DepositStatus     @default(PENDING)
+  idempotencyKey String
+  ledgerEntryId  String?           @unique
+  reviewedById   String?
+  reviewedAt     DateTime?
+  reviewNote     String?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  user       User  @relation("DepositUser", fields: [userId], references: [id], onDelete: Cascade)
+  reviewedBy User? @relation("DepositReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@unique([userId, idempotencyKey])
+  @@index([status, createdAt])
+  @@index([userId, createdAt])
+  @@map("demo_deposits")
+}
+
+model DemoWithdrawal {
+  id               String               @id @default(cuid())
+  txId             String               @unique
+  userId           String
+  amount           Decimal              @db.Decimal(20, 8)
+  method           DemoWithdrawalMethod
+  destinationLabel String?
+  status           WithdrawalStatus     @default(PENDING)
+  idempotencyKey   String
+  reviewedById     String?
+  reviewedAt       DateTime?
+  reviewNote       String?
+  completedAt      DateTime?
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+
+  user       User  @relation("WithdrawalUser", fields: [userId], references: [id], onDelete: Cascade)
+  reviewedBy User? @relation("WithdrawalReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@unique([userId, idempotencyKey])
+  @@index([status, createdAt])
+  @@index([userId, createdAt])
+  @@map("demo_withdrawals")
+}
+
+model BalanceSnapshot {
+  id               String   @id @default(cuid())
+  userId           String
+  snapshotDate     DateTime @db.Date
+  availableBalance Decimal  @db.Decimal(20, 8)
+  lockedBalance    Decimal  @db.Decimal(20, 8)
+  totalRewards     Decimal  @db.Decimal(20, 8)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, snapshotDate])
+  @@map("balance_snapshots")
+}
+
+// ───────────────────────────── Communication ─────────────────────────────
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  key       String // i18n key, rendered in the reader's language
+  params    Json      @default("{}")
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@map("notifications")
+}
+
+model SupportTicket {
+  id        String       @id @default(cuid())
+  userId    String
+  subject   String
+  status    TicketStatus @default(OPEN)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  user     User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages SupportMessage[]
+
+  @@index([status, updatedAt])
+  @@index([userId, updatedAt])
+  @@map("support_tickets")
+}
+
+model SupportMessage {
+  id        String   @id @default(cuid())
+  ticketId  String
+  authorId  String
+  isStaff   Boolean  @default(false)
+  body      String
+  createdAt DateTime @default(now())
+
+  ticket SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  author User          @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId, createdAt])
+  @@map("support_messages")
+}
+
+model ContactMessage {
+  id        String   @id @default(cuid())
+  name      String
+  email     String
+  subject   String
+  message   String
+  ip        String?
+  handled   Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([handled, createdAt])
+  @@map("contact_messages")
+}
+
+model EmailOutbox {
+  id        String      @id @default(cuid())
+  to        String
+  subject   String
+  text      String
+  status    EmailStatus @default(QUEUED)
+  error     String?
+  createdAt DateTime    @default(now())
+  sentAt    DateTime?
+
+  @@index([createdAt])
+  @@map("email_outbox")
+}
+
+// ───────────────────────────── Logs & settings ─────────────────────────────
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  actorEmail String?
+  action     String
+  entityType String
+  entityId   String?
+  before     Json?
+  after      Json?
+  ip         String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([actorId, createdAt])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+model SystemLog {
+  id        String   @id @default(cuid())
+  level     LogLevel @default(INFO)
+  source    String
+  message   String
+  context   Json?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([level, createdAt])
+  @@map("system_logs")
+}
+
+model PlatformSetting {
+  key         String   @id
+  value       Json
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+
+  @@map("platform_settings")
+}
+
+model RateLimit {
+  key         String   @id
+  count       Int
+  windowStart DateTime
+
+  @@map("rate_limits")
+}
+
+// ───────────────────────────── CMS ─────────────────────────────
+
+model Faq {
+  id          String   @id @default(cuid())
+  questionEn  String
+  answerEn    String
+  questionAr  String
+  answerAr    String
+  questionFr  String
+  answerFr    String
+  sortOrder   Int      @default(0)
+  isPublished Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("faqs")
+}
+
+model ContentBlock {
+  id          String   @id @default(cuid())
+  key         String
+  locale      String
+  value       String
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+
+  @@unique([key, locale])
+  @@map("content_blocks")
+}
+
+model Announcement {
+  id          String            @id @default(cuid())
+  titleEn     String
+  titleAr     String
+  titleFr     String
+  bodyEn      String
+  bodyAr      String
+  bodyFr      String
+  level       AnnouncementLevel @default(INFO)
+  isActive    Boolean           @default(true)
+  startsAt    DateTime?
+  endsAt      DateTime?
+  createdById String?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  @@index([isActive])
+  @@map("announcements")
+}

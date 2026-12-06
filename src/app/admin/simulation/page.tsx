@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Pause, Play, Trash2 } from "lucide-react";
 import { RecordEarningsForm, AntpoolTest } from "@/components/admin/live-forms";
-import { antpoolConfigured, gatewayConfigured } from "@/lib/env";
+import { antpoolConfigured, bscDirectConfigured, gatewayConfigured } from "@/lib/env";
 import { isoDate, lastClosedDay } from "@/lib/dates";
 import { capacityStatus, listPoolEarnings } from "@/server/services/pool-earnings";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -63,7 +63,7 @@ export default async function AdminSimulationPage() {
                 <SettingRow action={updateSettingAction} settingKey="live.farmCapacityTh" label={t("admin.settings.keys.live.farmCapacityTh")} value={settings["live.farmCapacityTh"]} kind="decimal" />
                 <SettingRow action={updateSettingAction} settingKey="live.maintenanceFeePercent" label={t("admin.settings.keys.live.maintenanceFeePercent")} value={settings["live.maintenanceFeePercent"]} kind="decimal" />
               </div>
-              {!gatewayConfigured() && <Alert tone="warning">{t("deposit.gatewayMissing")}</Alert>}
+              {!gatewayConfigured() && !bscDirectConfigured() && <Alert tone="warning">{t("deposit.gatewayMissing")}</Alert>}
             </CardContent>
           </Card>
         ) : (

@@ -55,12 +55,12 @@ export default async function DepositPage({ searchParams }: { searchParams: Prom
             {live ? (
               <div className="grid gap-6">
                 {openDirect.map((d) => <DirectDepositCard key={d.id} d={d} />)}
-                <section className="grid gap-3" data-testid="deposit-gateway">
+                {(gateway || !direct) && <section className="grid gap-3" data-testid="deposit-gateway">
                   <div><h3 className="font-semibold text-fg">{t("deposit.gatewayTitle")}</h3><p className="text-xs text-muted">{t("deposit.gatewayHint")}</p><p className="text-xs text-subtle">{t("deposit.limits", { min: settings["deposits.minAmount"], max: settings["deposits.maxAmount"], daily: settings["deposits.dailyLimit"] })}</p></div>
                   {!gateway && <Alert tone="warning" data-testid="gateway-missing">{t("deposit.gatewayMissing")}</Alert>}
                   <GatewayDepositForm enabled={gateway} />
-                </section>
-                <section className="grid gap-3 border-t border-border pt-6" data-testid="deposit-direct">
+                </section>}
+                <section className={gateway || !direct ? "grid gap-3 border-t border-border pt-6" : "grid gap-3"} data-testid="deposit-direct">
                   <div><h3 className="font-semibold text-fg">{t("deposit.directTitle")}</h3><p className="text-xs text-muted">{t("deposit.directHint")}</p></div>
                   {!direct && <Alert tone="warning" data-testid="direct-missing">{t("deposit.directMissing")}</Alert>}
                   {openDirect.every((d) => d.claim) && <DirectDepositForm enabled={direct} />}

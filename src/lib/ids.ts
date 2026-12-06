@@ -1,5 +1,6 @@
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { compactDate } from "./dates";
+import { isLiveMode } from "./mode";
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -13,11 +14,11 @@ export function randomCode(length: number): string {
 export type TxPrefix = "DEP" | "WDR" | "RWD" | "PLN" | "ADJ" | "CRD" | "WDC" | "REF";
 
 /**
- * Internal simulation reference, e.g. SIM-DEP-20261205-K7Q2M9XA.
+ * Internal platform reference, e.g. CMP-DEP-20261205-K7Q2M9XA (live) or SIM-DEP-… (simulation).
  * Deliberately NOT shaped like a blockchain transaction hash.
  */
 export function generateTxId(prefix: TxPrefix, at: Date = new Date()): string {
-  return `SIM-${prefix}-${compactDate(at)}-${randomCode(8)}`;
+  return `${isLiveMode() ? "CMP" : "SIM"}-${prefix}-${compactDate(at)}-${randomCode(8)}`;
 }
 
 /** 256-bit URL-safe random token (sessions, e-mail links). */

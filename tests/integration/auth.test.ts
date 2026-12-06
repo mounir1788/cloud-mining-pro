@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { db, resetDb, makeUser, setSettingRaw } from "../helpers/db";
 import {
-  registerUser, verifyEmail, login, completeTwoFactorLogin, requestPasswordReset, resetPassword,
+  registerUser, verifyEmail, issueEmailVerification, login, completeTwoFactorLogin, requestPasswordReset, resetPassword,
   beginTwoFactorSetup, confirmTwoFactorSetup, disableTwoFactor, changePassword,
 } from "@/server/services/auth";
 import { validateSessionToken, revokeAllSessions } from "@/server/auth/sessions";
@@ -20,11 +20,6 @@ const reg = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-function extractToken(text: string) {
-  const m = text.match(/token=([A-Za-z0-9_\-%]+)/);
-  if (!m) throw new Error("no token in e-mail");
-  return decodeURIComponent(m[1]);
-}
 
 describe("registration", () => {
   beforeEach(resetDb);
@@ -70,7 +65,9 @@ describe("registration", () => {
     const mail = await db.emailOutbox.findFirstOrThrow({ where: { to: user.email } });
     expect(mail.status).toBe("LOGGED"); // no SMTP in tests
     expect(mail.text).toContain("simul"); // demo notice in French footer
-    const token = extractToken(mail.text);
+    expect(mail.text).toContain("token=[redacted]"); // one-time tokens are never stored in the outbox
+    // issuing a new link invalidates the previous one; the returned token is what the e-mail carries
+    const token = (await issueEmailVerification(db, user.id))!;
     // only the hash is stored
     expect(await db.verificationToken.count({ where: { tokenHash: token } })).toBe(0);
     expect(await db.verificationToken.count({ where: { tokenHash: sha256(token) } })).toBe(1);
@@ -154,9 +151,9 @@ describe("password reset & change", () => {
   it("resets the password with a single-use token and revokes all sessions", async () => {
     const u = await registerUser(db, reg());
     const { token: sessionToken } = await login(db, { email: u.email, password: "Sup3r-Secret-Pass" });
-    await requestPasswordReset(db, u.email);
+    const token = (await requestPasswordReset(db, u.email))!;
     const mail = await db.emailOutbox.findFirstOrThrow({ where: { to: u.email, subject: { contains: "mot de passe" } } });
-    const token = extractToken(mail.text);
+    expect(mail.text).not.toContain(token);
     await resetPassword(db, token, "Brand-New-Pass-42");
     expect(await validateSessionToken(db, sessionToken)).toBeNull();
     await expect(resetPassword(db, token, "Another-Pass-43")).rejects.toMatchObject({ code: "INVALID_TOKEN" });

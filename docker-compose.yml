@@ -1,0 +1,101 @@
+# Cloud Mining Pro — live by default (real farm, payment gateway); PLATFORM_MODE=simulation is a test-only mode (docs/LIVE_MODE.md).
+# Usage: cp .env.example .env  (fill in the secrets)  →  docker compose up -d --build
+name: cloud-mining-pro
+
+x-app-env: &app-env
+  DATABASE_URL: postgresql://${POSTGRES_USER:-cloudmining}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-cloud_mining}?schema=public
+  APP_URL: ${APP_URL:-http://localhost:3000}
+  APP_SECRET: ${APP_SECRET:?set APP_SECRET in .env}
+  CRON_SECRET: ${CRON_SECRET:-}
+  TRUST_PROXY: ${TRUST_PROXY:-false}
+  SIMULATION_TICK_SECONDS: ${SIMULATION_TICK_SECONDS:-300}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_FROM: ${SMTP_FROM:-}
+  SMTP_SECURE: ${SMTP_SECURE:-false}
+  SERVER_ACTIONS_ALLOWED_ORIGINS: ${SERVER_ACTIONS_ALLOWED_ORIGINS:-}
+  # simulation (default) | live — see docs/LIVE_MODE.md. Live mode needs a FRESH database.
+  PLATFORM_MODE: ${PLATFORM_MODE:-live}
+  NOWPAYMENTS_API_KEY: ${NOWPAYMENTS_API_KEY:-}
+  NOWPAYMENTS_IPN_SECRET: ${NOWPAYMENTS_IPN_SECRET:-}
+  NOWPAYMENTS_PRICE_CURRENCY: ${NOWPAYMENTS_PRICE_CURRENCY:-usd}
+  NOWPAYMENTS_PAY_CURRENCY: ${NOWPAYMENTS_PAY_CURRENCY:-usdtbsc}
+  BSC_DEPOSIT_ADDRESS: ${BSC_DEPOSIT_ADDRESS:-}
+  BSC_RPC_URL: ${BSC_RPC_URL:-}
+  BSC_USDT_CONTRACT: ${BSC_USDT_CONTRACT:-0x55d398326f99059fF775485246999027B3197955}
+  BINANCE_API_KEY: ${BINANCE_API_KEY:-}
+  BINANCE_API_SECRET: ${BINANCE_API_SECRET:-}
+  BINANCE_API_URL: ${BINANCE_API_URL:-https://api.binance.com}
+  BINANCE_DEPOSIT_NETWORK: ${BINANCE_DEPOSIT_NETWORK:-BSC}
+  ANTPOOL_API_KEY: ${ANTPOOL_API_KEY:-}
+  ANTPOOL_API_SECRET: ${ANTPOOL_API_SECRET:-}
+  ANTPOOL_USER_ID: ${ANTPOOL_USER_ID:-}
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cloudmining}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-cloud_mining}
+      TZ: UTC
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    # Not published on the host: only the app, worker and backup containers can reach it.
+
+  migrate:
+    build: { context: ., target: tools }
+    environment:
+      <<: *app-env
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+    command: ["sh", "-c", "npx prisma migrate deploy && npx prisma db seed"]
+    depends_on:
+      db: { condition: service_healthy }
+    restart: "no"
+
+  app:
+    build: { context: ., target: runner }
+    restart: unless-stopped
+    environment: *app-env
+    ports:
+      - "${APP_BIND:-0.0.0.0}:${APP_PORT:-3000}:3000"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  worker:
+    build: { context: ., target: tools }
+    restart: unless-stopped
+    environment: *app-env
+    command: ["npm", "run", "worker"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  backup:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER:-cloudmining}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${POSTGRES_DB:-cloud_mining}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+    volumes:
+      - ./backups:/backups
+      - ./scripts/backup-loop.sh:/backup-loop.sh:ro
+    entrypoint: ["sh", "/backup-loop.sh"]
+    depends_on:
+      db: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+
+volumes:
+  pgdata:

@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# Cloud Mining Pro — one-command installer for a fresh Ubuntu 22.04/24.04 server (x86_64 or ARM, e.g. Oracle Cloud Always Free).
+#
+#   sudo bash deploy/install.sh
+#
+# It installs Docker, opens ports 80/443, writes .env with freshly generated secrets (asks you for the
+# administrator and e-mail settings — typed on the server, never sent anywhere else), builds and starts
+# the app, and puts it behind Caddy with an automatic HTTPS certificate. Running it again keeps the
+# existing .env and database and only rebuilds / restarts.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+APP_DIR=$(pwd)
+say() { printf '\n\033[1;32m==> %s\033[0m\n' "$*"; }
+die() { printf '\n\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
+
+[ "$(id -u)" -eq 0 ] || die "run it as root:  sudo bash deploy/install.sh"
+[ -f docker-compose.yml ] || die "docker-compose.yml not found in $APP_DIR"
+export DEBIAN_FRONTEND=noninteractive
+
+# ── 1. Questions (only on the first run) ───────────────────────────────────────────────────────
+ask() { local v; read -r -p "$1: " v; printf '%s' "$v"; }
+ask_secret() { local v; read -r -s -p "$1: " v; echo >&2; printf '%s' "$v"; }
+no_quote() { case "$1" in *"'"*) die "the value must not contain a single quote (')";; esac; }
+
+if [ ! -f .env ]; then
+  say "Configuration (asked once; stored only in $APP_DIR/.env, readable by root only)"
+  DOMAIN=$(ask "Domain of the site (e.g. minepro.duckdns.org)")
+  DOMAIN=${DOMAIN#https://}; DOMAIN=${DOMAIN#http://}; DOMAIN=${DOMAIN%%/*}
+  [[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || die "invalid domain: $DOMAIN"
+  DUCK_TOKEN=""
+  if [[ "$DOMAIN" == *.duckdns.org ]]; then
+    DUCK_TOKEN=$(ask_secret "DuckDNS token (shown on duckdns.org after login; Enter to skip)")
+  fi
+  ADMIN_EMAIL=$(ask "Administrator e-mail")
+  [[ "$ADMIN_EMAIL" =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] || die "invalid e-mail"
+  while :; do
+    ADMIN_PASSWORD=$(ask_secret "Administrator password (12+ characters, letters and digits)")
+    CONFIRM=$(ask_secret "Repeat the password")
+    [ "$ADMIN_PASSWORD" = "$CONFIRM" ] || { echo "Passwords differ, try again."; continue; }
+    [[ ${#ADMIN_PASSWORD} -ge 12 && "$ADMIN_PASSWORD" =~ [A-Za-z] && "$ADMIN_PASSWORD" =~ [0-9] ]] || { echo "Too weak, try again."; continue; }
+    no_quote "$ADMIN_PASSWORD"; break
+  done
+  echo
+  echo "E-mail sending (needed for e-mail verification). Gmail: enable 2-step verification, then create an"
+  echo "App Password at https://myaccount.google.com/apppasswords. Press Enter to skip (e-mails are then not sent)."
+  SMTP_USER=$(ask "Gmail address used to send e-mails")
+  SMTP_PASSWORD=""
+  if [ -n "$SMTP_USER" ]; then
+    SMTP_PASSWORD=$(ask_secret "Gmail App Password (16 letters)")
+    SMTP_PASSWORD=${SMTP_PASSWORD// /}
+    no_quote "$SMTP_USER"; no_quote "$SMTP_PASSWORD"
+  fi
+  echo
+  echo "Binance READ-ONLY API key (optional now; you can add it later in .env). Create it with reading"
+  echo "permission only and restrict it to this server's IP address."
+  BINANCE_API_KEY=$(ask_secret "Binance API key (Enter to skip)")
+  BINANCE_API_SECRET=""
+  if [ -n "$BINANCE_API_KEY" ]; then BINANCE_API_SECRET=$(ask_secret "Binance API secret"); fi
+  no_quote "$BINANCE_API_KEY"; no_quote "$BINANCE_API_SECRET"
+
+  BSC_ADDR=""
+  [ ! -f production-binance.env ] || BSC_ADDR=$(sed -n 's/^BSC_DEPOSIT_ADDRESS=\([0-9A-Za-zx]*\).*/\1/p' production-binance.env | head -1)
+fi
+
+# ── 2. System packages, swap, firewall ─────────────────────────────────────────────────────────
+say "Installing system packages"
+apt-get update -qq
+apt-get install -y -qq ca-certificates curl openssl cron >/dev/null
+if ! command -v docker >/dev/null 2>&1; then
+  say "Installing Docker"
+  curl -fsSL https://get.docker.com | sh
+fi
+systemctl enable --now docker >/dev/null 2>&1 || true
+docker compose version >/dev/null 2>&1 || die "docker compose plugin missing"
+
+MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+if [ "$MEM_MB" -lt 3500 ] && ! swapon --show | grep -q .; then
+  say "Low memory (${MEM_MB} MB): adding a 4 GB swap file for the build"
+  fallocate -l 4G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=4096
+  chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile
+  grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
+say "Opening ports 80 and 443 in the server firewall"
+if command -v iptables >/dev/null 2>&1; then
+  iptables -C INPUT -p tcp -m multiport --dports 80,443 -j ACCEPT 2>/dev/null \
+    || iptables -I INPUT -p tcp -m multiport --dports 80,443 -j ACCEPT
+  command -v netfilter-persistent >/dev/null 2>&1 && netfilter-persistent save >/dev/null 2>&1 || true
+fi
+if command -v ufw >/dev/null 2>&1 && ufw status | grep -q active; then ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; fi
+
+# ── 3. .env with generated secrets ─────────────────────────────────────────────────────────────
+if [ ! -f .env ]; then
+  say "Writing .env"
+  umask 077
+  cat > .env <<EOF
+# Generated by deploy/install.sh on $(date -u +%F). Keep it secret; never commit or share it.
+PLATFORM_MODE=live
+APP_URL='https://${DOMAIN}'
+APP_SECRET='$(openssl rand -base64 48 | tr -d '\n')'
+CRON_SECRET='$(openssl rand -hex 24)'
+POSTGRES_USER=cloudmining
+POSTGRES_PASSWORD='$(openssl rand -hex 24)'
+POSTGRES_DB=cloud_mining
+APP_PORT=3000
+APP_BIND=127.0.0.1
+TRUST_PROXY=true
+SIMULATION_TICK_SECONDS=300
+ADMIN_EMAIL='${ADMIN_EMAIL}'
+ADMIN_PASSWORD='${ADMIN_PASSWORD}'
+SMTP_HOST='${SMTP_USER:+smtp.gmail.com}'
+SMTP_PORT=465
+SMTP_SECURE=true
+SMTP_USER='${SMTP_USER}'
+SMTP_PASSWORD='${SMTP_PASSWORD}'
+SMTP_FROM='${SMTP_USER:+Cloud Mining Pro <${SMTP_USER}>}'
+NOWPAYMENTS_API_KEY=''
+NOWPAYMENTS_IPN_SECRET=''
+BSC_DEPOSIT_ADDRESS='${BSC_ADDR}'
+BSC_RPC_URL='https://bsc-dataseed.bnbchain.org'
+BINANCE_API_KEY='${BINANCE_API_KEY}'
+BINANCE_API_SECRET='${BINANCE_API_SECRET}'
+BINANCE_DEPOSIT_NETWORK=BSC
+BACKUP_INTERVAL_SECONDS=86400
+BACKUP_RETENTION_DAYS=14
+EOF
+  chmod 600 .env
+  umask 022
+  if [ -n "${DUCK_TOKEN:-}" ]; then
+    SUB=${DOMAIN%.duckdns.org}
+    printf 'SUB=%s\nTOKEN=%s\n' "$SUB" "$DUCK_TOKEN" > /root/.duckdns && chmod 600 /root/.duckdns
+    cat > /usr/local/bin/duckdns-update <<'EOF'
+#!/bin/sh
+. /root/.duckdns
+curl -fsS "https://www.duckdns.org/update?domains=${SUB}&token=${TOKEN}&ip=" -o /root/.duckdns.last
+EOF
+    chmod 700 /usr/local/bin/duckdns-update
+    ( crontab -l 2>/dev/null | grep -v duckdns-update; echo "*/5 * * * * /usr/local/bin/duckdns-update" ) | crontab -
+    /usr/local/bin/duckdns-update && say "DuckDNS: $DOMAIN → $(cat /root/.duckdns.last) (OK = updated)"
+  fi
+else
+  say ".env already exists: keeping it (secrets and database unchanged)"
+fi
+DOMAIN=$(sed -n "s/^APP_URL='https:\/\/\(.*\)'$/\1/p" .env)
+[ -n "$DOMAIN" ] || die "APP_URL in .env must look like APP_URL='https://your-domain'"
+
+# ── 4. Build and start ──────────────────────────────────────────────────────────────────────────
+say "Building and starting the platform (the first build takes 5–15 minutes)"
+docker compose up -d --build
+for i in $(seq 1 90); do
+  curl -fsS http://127.0.0.1:3000/api/health >/dev/null 2>&1 && break
+  [ "$i" -eq 90 ] && { docker compose ps; docker compose logs --tail 60 migrate app; die "the app did not become healthy"; }
+  sleep 5
+done
+say "App is healthy"
+
+# ── 5. HTTPS reverse proxy (Caddy, automatic Let's Encrypt certificate) ────────────────────────
+say "Starting Caddy for https://$DOMAIN"
+mkdir -p /etc/caddy
+printf '%s {\n  encode gzip\n  reverse_proxy 127.0.0.1:3000\n}\n' "$DOMAIN" > /etc/caddy/Caddyfile
+docker rm -f caddy >/dev/null 2>&1 || true
+docker run -d --name caddy --restart unless-stopped --network host \
+  -v /etc/caddy/Caddyfile:/etc/caddy/Caddyfile:ro -v caddy_data:/data -v caddy_config:/config caddy:2 >/dev/null
+
+PUBLIC_IP=$(curl -fsS https://api.ipify.org 2>/dev/null || echo "?")
+RESOLVED=$(getent hosts "$DOMAIN" | awk '{print $1}' | head -1 || true)
+ok=""
+for i in $(seq 1 24); do
+  if curl -fsS "https://$DOMAIN/api/health" >/dev/null 2>&1; then ok=1; break; fi
+  sleep 5
+done
+
+# The administrator now exists in the database: remove the initial password from .env.
+sed -i "s/^ADMIN_PASSWORD=.*/ADMIN_PASSWORD=''/" .env
+
+echo
+if [ -n "$ok" ]; then
+  say "DONE — open https://$DOMAIN/login and sign in with your administrator e-mail and password."
+else
+  printf '\033[1;33mThe app runs, but https://%s is not reachable yet.\033[0m\n' "$DOMAIN"
+  echo "  Server public IP: $PUBLIC_IP   — the domain currently points to: ${RESOLVED:-nothing}"
+  echo "  1) The domain must point to $PUBLIC_IP (DuckDNS: set it on duckdns.org)."
+  echo "  2) Oracle Cloud: open TCP 80 and 443 in the VCN Security List (Ingress rules, source 0.0.0.0/0)."
+  echo "  Caddy retries the certificate automatically; check with:  docker logs caddy --tail 30"
+fi
+echo "Admin panel: https://$DOMAIN/admin   ·   Logs: docker compose logs -f app worker"
+echo "Binance check (after adding the key to .env and 'docker compose up -d'):  docker compose exec worker npm run binance:check"

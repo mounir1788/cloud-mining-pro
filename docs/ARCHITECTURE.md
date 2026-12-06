@@ -3,8 +3,9 @@
 > **DEMO PLATFORM** — All balances, deposits, mining rewards and transactions are
 > simulated. No real cryptocurrency is generated or transferred.
 
-This document is the result of the analysis phase. It describes the architecture,
-the database design, the development roadmap and the security risk analysis.
+It describes the architecture, the database design, the development roadmap and the
+security risk analysis. Operations: [DEPLOYMENT.md](DEPLOYMENT.md) · controls: [SECURITY.md](SECURITY.md) ·
+tests: [TESTING.md](TESTING.md).
 
 ---
 
@@ -38,7 +39,7 @@ impossible to confuse the simulated figures with real money:
                 └───────────────┬──────────────────────────────┘
                                 │ Prisma 7 (driver adapter pg)
                 ┌───────────────▼──────────────┐
-                │ PostgreSQL 16                 │
+                │ PostgreSQL 16 / 17            │
                 └───────────────▲──────────────┘
                                 │
                 ┌───────────────┴──────────────┐
@@ -64,6 +65,27 @@ impossible to confuse the simulated figures with real money:
    service. `/api/cron/simulation` (Bearer `CRON_SECRET`) is an alternative
    trigger for platforms with external cron.
 
+### Request lifecycle
+
+1. `src/proxy.ts` creates a CSP nonce, sets security headers and redirects anonymous
+   visitors away from `/dashboard` and `/admin` (optimistic check on the cookie only).
+2. The page (Server Component) calls `requireUser()` / `requirePermission()` which
+   validate the session in the database, enforce 2FA completion and the RBAC matrix.
+3. Mutations are Server Actions: `run()` wraps validation → authorization → service call
+   and returns a typed `ActionResult` (translated error codes, field errors).
+4. Services run inside Prisma transactions; money moves only through the ledger service.
+5. `src/instrumentation.ts` validates the environment at boot and records unhandled
+   server errors in `system_logs`.
+
+### Runtime processes
+
+| Process | Entry point | Scaling |
+|---|---|---|
+| Web app | `.next/standalone/server.js` (Docker `runner` target) | stateless, any number of replicas |
+| Simulation worker | `worker/index.ts` (Docker `tools` target) | one is enough; more are safe (idempotent engine) |
+| Migrations + seed | `prisma migrate deploy && prisma db seed` (Compose `migrate`) | one-shot before app/worker |
+| Backups | `scripts/backup-loop.sh` (Compose `backup`) | one |
+
 ### Technology versions (pinned)
 
 | Package | Version | Why |
@@ -76,7 +98,7 @@ impossible to confuse the simulated figures with real money:
 | shadcn/ui pattern | radix-ui 1.8.2 + cva 0.7.1 + tailwind-merge 3.7 | components are vendored in `src/components/ui` |
 | Recharts | 3.11.3 | charts |
 | Prisma ORM | 7.10.1 (`prisma-client` generator + `@prisma/adapter-pg`) | latest **stable** (the npm `latest` tag currently points to an 8.0 RC, deliberately avoided) |
-| PostgreSQL | 16 | |
+| PostgreSQL | 16 or 17 (Docker image `postgres:17-alpine`) | |
 | Zod | 4.6.7 | validation |
 | @node-rs/argon2 | 2.2.2 | Argon2id hashing (prebuilt binaries) |
 | Nodemailer | 10.6.3 | SMTP e-mail |
@@ -177,6 +199,12 @@ Transaction IDs are internal references such as `SIM-DEP-20261205-K7Q2M9XA`
 | 6 | Admin panel | E2E admin flow |
 | 7 | Worker, Docker, backups, Playwright responsive tests, docs | `docker compose` config, all tests green |
 
+All stages are complete: 135 Vitest tests and 26 Playwright scenarios (desktop + mobile) pass.
+
+**Welcome hashrate.** Registration grants one free contract from the hidden catalogue plan
+`welcome-bonus` (idempotency key `welcome-bonus`, price 0, no ledger entry). The plan is never
+listed or purchasable, keeps its slug, and does not count towards `plans.maxActivePerUser`.
+
 ## 5. Security risk analysis
 
 | Risk | Mitigation |
@@ -187,7 +215,7 @@ Transaction IDs are internal references such as `SIM-DEP-20261205-K7Q2M9XA`
 | CSRF | Server Actions are POST-only and Next.js checks `Origin` vs `Host`; cookies are `SameSite=Lax`; the cron endpoint uses a Bearer secret, not cookies. |
 | XSS | React escaping everywhere, no `dangerouslySetInnerHTML` for user/CMS content, strict CSP with per-request nonce (`proxy.ts`). |
 | SQL injection | Prisma parameterized queries; raw SQL only via tagged templates (`$queryRaw\`\``). |
-| Broken access control / IDOR | Every service call takes the authenticated `userId` and filters by it; admin actions call `requireRole` server-side (layouts are not trusted alone). |
+| Broken access control / IDOR | Every service call takes the authenticated `userId` and filters by it; every page and admin action calls `requirePermission` server-side (layouts are not trusted alone). |
 | Double spending / race conditions | Row locks (`FOR UPDATE`), conditional status transitions, unique idempotency keys, `CHECK` constraints on balances. |
 | Duplicate rewards | Unique `(plan, date)`, unique ledger idempotency key, row lock + re-check. |
 | 2FA bypass | 2FA-pending sessions are not authenticated; TOTP secrets encrypted at rest (AES-256-GCM); single-use hashed backup codes; rate-limited verification. |

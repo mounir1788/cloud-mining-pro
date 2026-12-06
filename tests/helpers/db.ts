@@ -25,6 +25,9 @@ export async function resetDb() {
   await db.miningPlan.create({
     data: { slug: "short", name: "Short", hashrateTh: "50", durationDays: 3, priceUsdt: "100", dailyRewardPerTh: "0.06" },
   });
+  await db.miningPlan.create({
+    data: { slug: "welcome-bonus", name: "Welcome Bonus", hashrateTh: "0.5", durationDays: 30, priceUsdt: "0", dailyRewardPerTh: "0.055", isActive: false },
+  });
 }
 
 export async function setSettingRaw(key: SettingKey, value: unknown) {

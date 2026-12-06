@@ -8,6 +8,12 @@ const decimalString = (min: number, max: number) =>
     .regex(/^\d{1,12}(\.\d{1,8})?$/)
     .refine((s) => Number(s) >= min && Number(s) <= max, { message: `Must be between ${min} and ${max}` });
 
+const hashrateString = (max: number) =>
+  z
+    .string()
+    .regex(/^\d{1,10}(\.\d{1,4})?$/)
+    .refine((s) => Number(s) >= 0 && Number(s) <= max, { message: `Must be between 0 and ${max}` });
+
 /** Every configurable platform parameter, its validator and default value. */
 export const SETTING_DEFS = {
   "simulation.paused": { schema: z.boolean(), default: false },
@@ -20,9 +26,17 @@ export const SETTING_DEFS = {
   "withdrawals.minAmount": { schema: decimalString(1, 1000000), default: "10.00" },
   "withdrawals.maxAmount": { schema: decimalString(1, 1000000), default: "10000.00" },
   "plans.maxActivePerUser": { schema: z.number().int().min(1).max(100), default: 5 },
+  "plans.welcomeBonusEnabled": { schema: z.boolean(), default: true },
   "auth.requireEmailVerification": { schema: z.boolean(), default: true },
   "auth.registrationOpen": { schema: z.boolean(), default: true },
   "security.adminRequire2fa": { schema: z.boolean(), default: false },
+  // Live mode only.
+  "live.farmCapacityTh": { schema: hashrateString(100_000_000), default: "0" },
+  "live.maintenanceFeePercent": { schema: decimalString(0, 100), default: "0.00" },
+  // Live mode — BaridiMob (Algérie Poste): the operator's account customers transfer DZD to, and the rate.
+  // An empty RIP disables BaridiMob deposits. Transfers are checked by an operator (no public API is used).
+  "baridimob.dzdPerUsd": { schema: decimalString(1, 1000000), default: "250.00" },
+  "baridimob.withdrawalsEnabled": { schema: z.boolean(), default: true },
 } as const;
 
 export type SettingKey = keyof typeof SETTING_DEFS;

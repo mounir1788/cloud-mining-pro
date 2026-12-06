@@ -1,0 +1,45 @@
+# Render Blueprint — free web service in Frankfurt (Binance answers from there).
+# Database: a free Neon PostgreSQL project (direct connection string). Scheduler: cron-job.org.
+# Full steps: docs/FREE_HOSTING.md. Secrets marked `sync: false` are typed in Render's dashboard.
+services:
+  - type: web
+    name: cloud-mining-pro
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile.render
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: PLATFORM_MODE
+        value: live
+      - key: APP_SECRET
+        generateValue: true
+      - key: CRON_SECRET
+        generateValue: true
+      - key: TRUST_PROXY
+        value: "true"
+      - key: DATABASE_POOL_SIZE
+        value: "5"
+      - key: BSC_DEPOSIT_ADDRESS
+        value: "0x608eaef4ba9782dfd32421aa7153afa66dfb8f26"
+      - key: BSC_RPC_URL
+        value: https://bsc-dataseed.bnbchain.org
+      - key: BINANCE_DEPOSIT_NETWORK
+        value: BSC
+      - key: DATABASE_URL
+        sync: false
+      - key: APP_URL
+        sync: false
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+      - key: BINANCE_API_KEY
+        sync: false
+      - key: BINANCE_API_SECRET
+        sync: false

@@ -16,6 +16,7 @@
     "worker": "tsx worker/index.ts",
     "simulation:run": "tsx scripts/run-simulation.ts",
     "admin:create": "tsx scripts/create-admin.ts",
+    "binance:check": "tsx scripts/binance-check.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test --trace off"

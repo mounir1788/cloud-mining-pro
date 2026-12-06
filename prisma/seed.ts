@@ -3,28 +3,56 @@ import "dotenv/config";
 import { db } from "../src/lib/db";
 import { ensureAdmin, ensureRoles } from "../src/server/services/bootstrap";
 import { SETTING_DEFS, SETTING_KEYS } from "../src/server/services/settings";
+import { LIVE_FAQS, LIVE_PLAN_DESCRIPTIONS } from "./seed-live-content";
+
+const LIVE = process.env.PLATFORM_MODE === "live";
 
 const PLANS = [
+  // Hashrate sized so that, at an assumed 0.021 USDT per TH/s per day reaching the customer
+  // (after electricity), the expected total payout is: free 2, Mini 24, Basic 57, Standard 130,
+  // Pro 700, Elite 1,520 USDT. Real live payouts follow the pool's actual earnings, not this figure.
   {
-    slug: "starter", name: "Starter", sortOrder: 1, isFeatured: false,
-    hashrateTh: "10", durationDays: 30, priceUsdt: "30", dailyRewardPerTh: "0.055",
-    descriptionEn: "Entry-level simulation: 10 TH/s of virtual hashrate for 30 days. Ideal to discover how the simulation works.",
-    descriptionAr: "محاكاة للمبتدئين: 10 TH/s من قوة التعدين الافتراضية لمدة 30 يومًا. مثالية لاكتشاف كيفية عمل المحاكاة.",
-    descriptionFr: "Simulation d'initiation : 10 TH/s de puissance virtuelle pendant 30 jours. Idéale pour découvrir le fonctionnement de la simulation.",
+    slug: "mini", name: "Mini", sortOrder: 1, isFeatured: false,
+    hashrateTh: "24.32", durationDays: 47, priceUsdt: "20", dailyRewardPerTh: "0.021",
+    descriptionEn: "The smallest contract: 24.32 TH/s of virtual hashrate for 47 days — the easiest way to try the simulation.",
+    descriptionAr: "أصغر عقد: \u206624.32 TH/s\u2069 من قوة التعدين الافتراضية لمدة 47 يومًا — أسهل طريقة لتجربة المحاكاة.",
+    descriptionFr: "Le plus petit contrat : 24,32 TH/s de puissance virtuelle pendant 47 jours — la façon la plus simple d'essayer la simulation.",
   },
   {
-    slug: "professional", name: "Professional", sortOrder: 2, isFeatured: true,
-    hashrateTh: "50", durationDays: 60, priceUsdt: "250", dailyRewardPerTh: "0.06",
-    descriptionEn: "50 TH/s of virtual hashrate for 60 days with a slightly higher simulated rate per TH.",
-    descriptionAr: "‏50 TH/s من قوة التعدين الافتراضية لمدة 60 يومًا بمعدل محاكاة أعلى قليلًا لكل TH.",
-    descriptionFr: "50 TH/s de puissance virtuelle pendant 60 jours avec un taux simulé par TH légèrement supérieur.",
+    slug: "basic", name: "Basic", sortOrder: 2, isFeatured: false,
+    hashrateTh: "54.29", durationDays: 50, priceUsdt: "45", dailyRewardPerTh: "0.021",
+    descriptionEn: "54.29 TH/s of virtual hashrate for 50 days.",
+    descriptionAr: "‏\u206654.29 TH/s\u2069 من قوة التعدين الافتراضية لمدة 50 يومًا.",
+    descriptionFr: "54,29 TH/s de puissance virtuelle pendant 50 jours.",
   },
   {
-    slug: "advanced", name: "Advanced", sortOrder: 3, isFeatured: false,
-    hashrateTh: "100", durationDays: 90, priceUsdt: "700", dailyRewardPerTh: "0.065",
-    descriptionEn: "100 TH/s of virtual hashrate for 90 days — the largest simulated contract.",
-    descriptionAr: "‏100 TH/s من قوة التعدين الافتراضية لمدة 90 يومًا — أكبر عقد محاكاة.",
-    descriptionFr: "100 TH/s de puissance virtuelle pendant 90 jours — le plus grand contrat simulé.",
+    slug: "standard", name: "Standard", sortOrder: 3, isFeatured: true,
+    hashrateTh: "143.97", durationDays: 43, priceUsdt: "105", dailyRewardPerTh: "0.021",
+    descriptionEn: "143.97 TH/s of virtual hashrate for 43 days.",
+    descriptionAr: "‏\u2066143.97 TH/s\u2069 من قوة التعدين الافتراضية لمدة 43 يومًا.",
+    descriptionFr: "143,97 TH/s de puissance virtuelle pendant 43 jours.",
+  },
+  {
+    slug: "pro", name: "Pro", sortOrder: 4, isFeatured: false,
+    hashrateTh: "854.71", durationDays: 39, priceUsdt: "500", dailyRewardPerTh: "0.021",
+    descriptionEn: "854.71 TH/s of virtual hashrate for 39 days.",
+    descriptionAr: "‏\u2066854.71 TH/s\u2069 من قوة التعدين الافتراضية لمدة 39 يومًا.",
+    descriptionFr: "854,71 TH/s de puissance virtuelle pendant 39 jours.",
+  },
+  {
+    slug: "elite", name: "Elite", sortOrder: 5, isFeatured: false, salesOpen: false,
+    hashrateTh: "2261.91", durationDays: 32, priceUsdt: "1100", dailyRewardPerTh: "0.021",
+    descriptionEn: "2261.91 TH/s of virtual hashrate for 32 days — the largest simulated contract.",
+    descriptionAr: "‏\u20662261.91 TH/s\u2069 من قوة التعدين الافتراضية لمدة 32 يومًا — أكبر عقد محاكاة.",
+    descriptionFr: "2261,91 TH/s de puissance virtuelle pendant 32 jours — le plus grand contrat simulé.",
+  },
+  {
+    // Free welcome contract granted to every new account (never sold, see WELCOME_PLAN_SLUG).
+    slug: "welcome-bonus", name: "Welcome Bonus", sortOrder: 0, isFeatured: false, isActive: false,
+    hashrateTh: "1.37", durationDays: 70, priceUsdt: "0", dailyRewardPerTh: "0.021",
+    descriptionEn: "Free welcome gift: 1.37 TH/s of virtual hashrate for 70 days, granted automatically at registration.",
+    descriptionAr: "هدية ترحيبية مجانية: ‏1.37 TH/s من قوة التعدين الافتراضية لمدة 70 يومًا، تُمنح تلقائيًا عند التسجيل.",
+    descriptionFr: "Cadeau de bienvenue gratuit : 1,37 TH/s de puissance virtuelle pendant 70 jours, attribué automatiquement à l'inscription.",
   },
 ];
 
@@ -83,7 +111,8 @@ async function main() {
   await ensureRoles(db);
 
   for (const p of PLANS) {
-    await db.miningPlan.upsert({ where: { slug: p.slug }, create: p, update: {} });
+    const data = LIVE ? { ...p, ...LIVE_PLAN_DESCRIPTIONS[p.slug] } : p;
+    await db.miningPlan.upsert({ where: { slug: p.slug }, create: data, update: {} });
   }
 
   for (const key of SETTING_KEYS) {
@@ -92,10 +121,11 @@ async function main() {
   }
 
   if ((await db.faq.count()) === 0) {
-    await db.faq.createMany({ data: FAQS.map((f, i) => ({ ...f, sortOrder: i + 1 })) });
+    await db.faq.createMany({ data: (LIVE ? LIVE_FAQS : FAQS).map((f, i) => ({ ...f, sortOrder: i + 1 })) });
   }
 
-  if ((await db.announcement.count()) === 0) {
+  // Live mode starts without announcements (the admin publishes real news).
+  if (!LIVE && (await db.announcement.count()) === 0) {
     await db.announcement.create({
       data: {
         level: "INFO",

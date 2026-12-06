@@ -37,11 +37,16 @@ enum DemoPaymentMethod {
   DEMO_CARD
   DEMO_BANK_TRANSFER
   DEMO_VOUCHER
+  CRYPTO_GATEWAY // live mode: licensed payment gateway (NOWPayments)
+  CRYPTO_DIRECT  // live mode: USDT (BEP20) sent to the operator's own address, verified on-chain
+  BARIDIMOB      // live mode: DZD transfer to the operator's Algérie Poste account (BaridiMob), checked by an operator
 }
 
 enum DemoWithdrawalMethod {
   DEMO_BANK_ACCOUNT
   DEMO_INTERNAL_WALLET
+  CRYPTO_ADDRESS // live mode: the user's own address, paid manually by an operator
+  BARIDIMOB      // live mode: DZD paid by an operator to the user's Algérie Poste account (RIP)
 }
 
 enum DepositStatus {
@@ -210,6 +215,8 @@ model MiningPlan {
   dailyRewardPerTh Decimal  @db.Decimal(20, 8)
   isActive         Boolean  @default(true)
   isFeatured       Boolean  @default(false)
+  /// false = still shown in the catalogue but marked unavailable and cannot be bought
+  salesOpen        Boolean  @default(true)
   sortOrder        Int      @default(0)
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
@@ -350,6 +357,24 @@ model DemoDeposit {
   reviewedById   String?
   reviewedAt     DateTime?
   reviewNote     String?
+  // Live mode (payment gateway). Values come from the gateway only, never generated here.
+  provider          String?
+  providerInvoiceId String?
+  providerPaymentId String?
+  providerStatus    String?
+  paymentUrl        String?
+  payCurrency       String?
+  actuallyPaid      String?
+  // Live mode (direct on-chain transfer). txHash is entered by the customer and verified on-chain.
+  network           String?
+  txHash            String?   @unique
+  expiresAt         DateTime?
+  // Exchange record that credited it (e.g. "binance:<deposit id>"): one exchange deposit credits one deposit.
+  externalRef       String?   @unique
+  // Live mode (BaridiMob): amount paid in local currency and the rate used (USD per unit = 1 / rate).
+  fiatAmount        Decimal?  @db.Decimal(20, 2)
+  fiatCurrency      String?
+  exchangeRate      Decimal?  @db.Decimal(20, 8)
   createdAt      DateTime          @default(now())
   updatedAt      DateTime          @updatedAt
 
@@ -359,6 +384,7 @@ model DemoDeposit {
   @@unique([userId, idempotencyKey])
   @@index([status, createdAt])
   @@index([userId, createdAt])
+  @@index([providerInvoiceId])
   @@map("demo_deposits")
 }
 
@@ -375,6 +401,15 @@ model DemoWithdrawal {
   reviewedAt       DateTime?
   reviewNote       String?
   completedAt      DateTime?
+  // Live mode: destination supplied by the user, reference of the real transfer entered by the operator.
+  payoutNetwork    String?
+  payoutAddress    String?
+  payoutReference  String?              @unique
+  // Live mode (BaridiMob): beneficiary name, amount to pay in local currency and the rate fixed at request time.
+  payoutName       String?
+  fiatAmount       Decimal?             @db.Decimal(20, 2)
+  fiatCurrency     String?
+  exchangeRate     Decimal?             @db.Decimal(20, 8)
   createdAt        DateTime             @default(now())
   updatedAt        DateTime             @updatedAt
 
@@ -577,4 +612,26 @@ model Announcement {
 
   @@index([isActive])
   @@map("announcements")
+}
+
+/// Live mode: actual daily earnings of the operator's farm at the pool, recorded by an
+/// administrator (or a verified pool integration). Rewards are distributed from these rows only.
+model PoolEarning {
+  id             String   @id @default(cuid())
+  day            DateTime @unique @db.Date
+  btcAmount      Decimal  @db.Decimal(20, 8)
+  btcUsdtRate    Decimal  @db.Decimal(20, 8)
+  grossUsdt      Decimal  @db.Decimal(20, 8)
+  feePercent     Decimal  @db.Decimal(6, 2)
+  netUsdt        Decimal  @db.Decimal(20, 8)
+  poolHashrateTh Decimal  @db.Decimal(18, 4)
+  soldHashrateTh Decimal  @db.Decimal(18, 4)
+  perThUsdt      Decimal  @db.Decimal(20, 8)
+  source         String   @default("MANUAL")
+  note           String?
+  createdById    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@map("pool_earnings")
 }

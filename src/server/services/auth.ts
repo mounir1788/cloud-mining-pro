@@ -12,6 +12,8 @@ import { emailSchema, passwordSchema, registerSchema } from "@/server/validation
 import { createWallet, postLedgerEntry } from "./ledger";
 import { getSettings } from "./settings";
 import { enforceRateLimit, hitRateLimit, resetRateLimit } from "./rate-limit";
+import { grantWelcomeBonus } from "./plans";
+import { isLiveMode } from "@/lib/mode";
 import { writeAudit, type Actor } from "./audit";
 import { appUrl, renderEmail, sendEmail } from "./email";
 import { notify } from "./notifications";
@@ -48,7 +50,8 @@ export async function registerUser(db: Db, raw: unknown, meta: SessionMeta = {})
         },
       });
       await createWallet(tx, u.id);
-      const credit = dec(settings["wallet.signupDemoCredit"]);
+      // Live mode: real balances only come from real deposits and earnings — no starter credit.
+      const credit = isLiveMode() ? dec(0) : dec(settings["wallet.signupDemoCredit"]);
       if (credit.gt(0)) {
         await postLedgerEntry(tx, {
           userId: u.id,
@@ -60,12 +63,13 @@ export async function registerUser(db: Db, raw: unknown, meta: SessionMeta = {})
           description: "Demo starter credit (simulated, no real value)",
         });
       }
-      await notify(tx, u.id, "notif.welcome", { credit: credit.toFixed(2) });
+      if (credit.gt(0)) await notify(tx, u.id, "notif.welcome", { credit: credit.toFixed(2) });
+      const welcome = settings["plans.welcomeBonusEnabled"] ? await grantWelcomeBonus(tx, u.id) : null;
       await writeAudit(tx, { id: u.id, email: u.email, ip: meta.ip, userAgent: meta.userAgent }, {
         action: "user.register",
         entityType: "user",
         entityId: u.id,
-        after: { email: u.email, locale: input.locale },
+        after: { email: u.email, locale: input.locale, welcomeHashrateTh: welcome ? welcome.hashrateTh.toString() : null },
       });
       return u;
     });
@@ -197,7 +201,7 @@ export async function beginTwoFactorSetup(db: Db, userId: string) {
   if (user.twoFactorEnabled) throw new AppError("TWO_FACTOR_ALREADY_ENABLED");
   const secret = generateTotpSecret();
   await db.user.update({ where: { id: userId }, data: { twoFactorPendingSecret: encryptSecret(secret) } });
-  const url = otpauthUrl(secret, user.email);
+  const url = otpauthUrl(secret, user.email, isLiveMode() ? "Cloud Mining Pro" : undefined);
   const qrDataUrl = await QRCode.toDataURL(url, { margin: 1, width: 220, color: { dark: "#0b1220", light: "#ffffff" } });
   return { secret, otpauthUrl: url, qrDataUrl };
 }

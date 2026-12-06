@@ -8,6 +8,8 @@ import { getSettings, updateSetting } from "./settings";
 import { logSystem, writeAudit, SYSTEM_ACTOR, type Actor } from "./audit";
 import { notify } from "./notifications";
 import { purgeExpiredRateLimits } from "./rate-limit";
+import { isLiveMode } from "@/lib/mode";
+
 
 export type RunTrigger = "SCHEDULER" | "ADMIN" | "CRON_API" | "TEST" | "CLI";
 
@@ -48,7 +50,8 @@ async function creditNextDay(
   multiplier: string,
   runId: string,
   now: Date,
-): Promise<{ state: "credited" | "done" | "duplicate"; amount?: Money }> {
+  live: boolean,
+): Promise<{ state: "credited" | "done" | "duplicate" | "waiting"; amount?: Money }> {
   return db.$transaction(async (tx) => {
     const rows = await tx.$queryRaw<ContractRow[]>`
       SELECT "id", "userId", "planName", "status"::text AS "status", "nextRewardDate"::text AS "nextRewardDate",
@@ -68,7 +71,17 @@ async function creditNextDay(
       return { state: "duplicate" as const };
     }
 
-    const amount = computeDailyReward(c.hashrateTh, c.dailyRewardPerTh, multiplier);
+    // Simulation: formula. Live: the contract's FIXED payout per TH/s (set at purchase), paid
+    // only for a day whose farm result has been recorded — a day without a recorded pool result
+    // is never paid (the contract waits for it).
+    const rate = c.dailyRewardPerTh;
+    let mult = multiplier;
+    if (live) {
+      const earning = await tx.poolEarning.findUnique({ where: { day }, select: { id: true } });
+      if (!earning) return { state: "waiting" as const };
+      mult = "1";
+    }
+    const amount = computeDailyReward(c.hashrateTh, rate, mult);
     const { entry, created } = await postLedgerEntry(tx, {
       userId: c.userId,
       type: "REWARD",
@@ -76,7 +89,7 @@ async function creditNextDay(
       idempotencyKey: `reward:${c.id}:${isoDate(day)}`,
       referenceType: "user_mining_plan",
       referenceId: c.id,
-      description: `Simulated mining reward for ${isoDate(day)} (UTC)`,
+      description: live ? `Mining payout for ${isoDate(day)} (UTC): fixed contract rate` : `Simulated mining reward for ${isoDate(day)} (UTC)`,
       at: day,
     });
     if (!created) {
@@ -90,8 +103,8 @@ async function creditNextDay(
         rewardDate: day,
         amount: toDb(amount),
         hashrateTh: c.hashrateTh,
-        ratePerTh: c.dailyRewardPerTh,
-        multiplier,
+        ratePerTh: rate,
+        multiplier: mult,
         ledgerEntryId: entry.id,
         runId,
       },
@@ -143,6 +156,7 @@ export async function runSimulation(
   }
 
   const multiplier = settings["simulation.rewardMultiplier"];
+  const live = isLiveMode();
   let total = ZERO;
   try {
     let cursor: string | undefined;
@@ -163,12 +177,12 @@ export async function runSimulation(
         for (let guard = 0; guard < 4000; guard++) {
           let r;
           try {
-            r = await creditNextDay(db, id, target, multiplier, run.id, now);
+            r = await creditNextDay(db, id, target, multiplier, run.id, now, live);
           } catch (e) {
             if (isUniqueViolation(e)) { summary.rewardsSkipped++; continue; } // lost a race: re-check
             throw e;
           }
-          if (r.state === "done") break;
+          if (r.state === "done" || r.state === "waiting") break;
           if (r.state === "duplicate") { summary.rewardsSkipped++; continue; }
           summary.rewardsCreated++;
           total = total.add(r.amount!);
@@ -193,7 +207,7 @@ export async function runSimulation(
       },
     });
     if (summary.rewardsCreated > 0 || opts.trigger === "ADMIN") {
-      await logSystem(db, "INFO", "simulation", `Run ${opts.trigger}: ${summary.rewardsCreated} simulated rewards credited (${summary.totalAmount} demo USDT) up to ${summary.targetDate}`, summary);
+      await logSystem(db, "INFO", "simulation", live ? `Run ${opts.trigger}: ${summary.rewardsCreated} rewards credited from recorded pool earnings (${summary.totalAmount} USDT) up to ${summary.targetDate}` : `Run ${opts.trigger}: ${summary.rewardsCreated} simulated rewards credited (${summary.totalAmount} demo USDT) up to ${summary.targetDate}`, summary);
     }
     return summary;
   } catch (e) {
@@ -238,6 +252,8 @@ export async function setSimulationPaused(db: Db, paused: boolean, actor: Actor,
   } else {
     await db.$transaction(async (tx) => {
       await updateSetting(tx, "simulation.paused", false, actor);
+      // Live mode: pausing only delays payouts of real earnings; no day is skipped.
+      if (isLiveMode()) return;
       await tx.$executeRaw`
         UPDATE "user_mining_plans" SET "nextRewardDate" = GREATEST("nextRewardDate", ${isoDate(now)}::date), "updatedAt" = now()
         WHERE "status" = 'ACTIVE'`;
@@ -283,7 +299,10 @@ export async function getMiningOverview(db: DbOrTx, userId: string, now: Date = 
     db.userMiningPlan.findMany({ where: { userId, status: { in: ["ACTIVE", "PAUSED"] } }, orderBy: { activatedAt: "desc" } }),
     db.simulatedReward.aggregate({ where: { userId }, _sum: { amount: true } }),
   ]);
-  const multiplier = settings["simulation.rewardMultiplier"];
+  const live = isLiveMode();
+  // Live: each contract pays its fixed rate per TH/s (set at purchase).
+  const rateOf = (c: { dailyRewardPerTh: { toString(): string } }) => c.dailyRewardPerTh;
+  const multiplier = live ? "1" : settings["simulation.rewardMultiplier"];
   const paused = settings["simulation.paused"];
   const today = utcDay(now);
   let hashrate = ZERO;
@@ -291,7 +310,7 @@ export async function getMiningOverview(db: DbOrTx, userId: string, now: Date = 
   for (const c of contracts) {
     if (c.status !== "ACTIVE") continue;
     hashrate = hashrate.add(dec(c.hashrateTh));
-    if (c.nextRewardDate.getTime() <= today.getTime()) daily = daily.add(computeDailyReward(c.hashrateTh, c.dailyRewardPerTh, multiplier));
+    if (c.nextRewardDate.getTime() <= today.getTime()) daily = daily.add(computeDailyReward(c.hashrateTh, rateOf(c), multiplier));
   }
   const status: "RUNNING" | "PAUSED" | "IDLE" = paused ? "PAUSED" : contracts.some((c) => c.status === "ACTIVE") ? "RUNNING" : contracts.length ? "PAUSED" : "IDLE";
   const fraction = fractionOfUtcDay(now);
@@ -300,7 +319,10 @@ export async function getMiningOverview(db: DbOrTx, userId: string, now: Date = 
     globalPaused: paused,
     hashrateTh: hashrate.toFixed(4),
     dailyReward: toDb(daily),
-    accruingToday: status === "RUNNING" ? toDb(daily.mul(fraction)) : "0.00000000",
+    // Live: a day is paid once its farm result is recorded — nothing is shown as accruing.
+    accruingToday: status === "RUNNING" && !live ? toDb(daily.mul(fraction)) : "0.00000000",
+    live,
+    estimateAvailable: true,
     dayFraction: fraction,
     accumulated: toDb(rewardsAgg._sum.amount ?? 0),
     multiplier,
@@ -312,7 +334,7 @@ export async function getMiningOverview(db: DbOrTx, userId: string, now: Date = 
       daysCredited: c.daysCredited,
       durationDays: c.durationDays,
       totalRewarded: c.totalRewarded.toString(),
-      dailyReward: toDb(computeDailyReward(c.hashrateTh, c.dailyRewardPerTh, multiplier)),
+      dailyReward: toDb(computeDailyReward(c.hashrateTh, rateOf(c), multiplier)),
       activatedAt: c.activatedAt.toISOString(),
       nextRewardDate: isoDate(c.nextRewardDate),
     })),
